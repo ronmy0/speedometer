@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>GPS Speedometer</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#05060a" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #05060a;
+      --fg: #f5f5f7;
+      --accent-good: #16c47f;
+      --accent-fair: #ffb020;
+      --accent-poor: #ff4b4b;
+      --accent-stale: #888888;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      width: 100%;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text",
+        "Helvetica Neue", Arial, sans-serif;
+      -webkit-user-select: none;
+      user-select: none;
+      touch-action: manipulation;
+    }
+
+    body {
+      display: flex;
+      justify-content: center;
+      align-items: stretch;
+    }
+
+    #app {
+      width: 100%;
+      max-width: 600px;
+      display: flex;
+      flex-direction: column;
+      padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+    }
+
+    .status-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 0.4rem 0.75rem;
+      font-size: 0.8rem;
+      background: rgba(15, 17, 25, 0.95);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      backdrop-filter: blur(12px);
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+
+    .status-left, .status-right {
+      display: flex;
+      align-items: center;
+      gap: 0.3rem;
+      min-width: 0;
+    }
+
+    .status-label {
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      opacity: 0.7;
+    }
+
+    .dot {
+      width: 0.5rem;
+      height: 0.5rem;
+      border-radius: 999px;
+      background: var(--accent-poor);
+      box-shadow: 0 0 0 3px rgba(0,0,0,0.4);
+    }
+
+    .dot-good    { background: var(--accent-good); }
+    .dot-fair    { background: var(--accent-fair); }
+    .dot-poor    { background: var(--accent-poor); }
+    .dot-stale   { background: var(--accent-stale); }
+
+    #gps-text, #gps-extra {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      opacity: 0.85;
+    }
+
+    #gps-extra {
+      font-variant-numeric: tabular-nums;
+      font-size: 0.75rem;
+    }
+
+    .speed-container {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 1rem;
+      text-align: center;
+    }
+
+    .speed-value {
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      line-height: 1;
+      font-size: 26vw;
+      text-shadow:
+        0 0 24px rgba(0, 0, 0, 0.7),
+        0 0 48px rgba(0, 0, 0, 0.7);
+    }
+
+    .speed-unit {
+      margin-top: 0.5rem;
+      font-size: 1.1rem;
+      text-transform: uppercase;
+      letter-spacing: 0.2em;
+      opacity: 0.8;
+    }
+
+    .message {
+      text-align: center;
+      padding: 0.6rem 0.9rem 0.9rem;
+      font-size: 0.85rem;
+      color: #d0d0d5;
+      min-height: 2em;
+      opacity: 0.85;
+    }
+
+    .message--error {
+      color: #ff8a8a;
+    }
+
+    @media (min-height: 750px) {
+      .speed-value {
+        font-size: 22vw;
+      }
+    }
+
+    @media (min-width: 500px) {
+      .speed-value {
+        font-size: 18vw;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <header class="status-bar">
+      <div class="status-left">
+        <span class="status-label">GPS</span>
+        <span id="gps-dot" class="dot dot-stale"></span>
+        <span id="gps-text">Waiting for permission…</span>
+      </div>
+      <div class="status-right">
+        <span id="gps-extra"></span>
+      </div>
+    </header>
+
+    <main class="speed-container">
+      <div class="speed-value" id="speed">--</div>
+      <div class="speed-unit">mph</div>
+    </main>
+
+    <div id="message" class="message"></div>
+  </div>
+
+  <script>
+    (function () {
+      const speedEl   = document.getElementById('speed');
+      const gpsDotEl  = document.getElementById('gps-dot');
+      const gpsTextEl = document.getElementById('gps-text');
+      const gpsExtraEl= document.getElementById('gps-extra');
+      const messageEl = document.getElementById('message');
+
+      const MS_TO_MPH = 2.2369362921;
+      let lastFix = null; // { lat, lon, time }
+
+      function setMessage(text, isError = false) {
+        messageEl.textContent = text || '';
+        if (isError) {
+          messageEl.classList.add('message--error');
+        } else {
+          messageEl.classList.remove('message--error');
+        }
+      }
+
+      function updateSpeedDisplay(mph, hasFix) {
+        if (!hasFix) {
+          speedEl.textContent = '--';
+          return;
+        }
+        if (mph == null || !isFinite(mph)) {
+          speedEl.textContent = '--';
+          return;
+        }
+
+        const cleanMph = mph < 1 ? 0 : mph;
+        const display = cleanMph < 10 ? cleanMph.toFixed(1) : Math.round(cleanMph).toString();
+        speedEl.textContent = display;
+      }
+
+      function classifyGps(accuracy, ageMs) {
+        if (ageMs > 15000) {
+          return { label: 'Fix is stale', dotClass: 'dot-stale' };
+        }
+
+        if (accuracy == null || !isFinite(accuracy)) {
+          return { label: 'Accuracy unknown', dotClass: 'dot-stale' };
+        }
+
+        if (accuracy <= 10) {
+          return { label: 'Excellent', dotClass: 'dot-good' };
+        } else if (accuracy <= 30) {
+          return { label: 'Good', dotClass: 'dot-good' };
+        } else if (accuracy <= 75) {
+          return { label: 'Fair', dotClass: 'dot-fair' };
+        } else {
+          return { label: 'Poor', dotClass: 'dot-poor' };
+        }
+      }
+
+      function formatAge(ageMs) {
+        const s = Math.round(ageMs / 1000);
+        if (s <= 1) return 'just now';
+        return s + 's ago';
+      }
+
+      function distanceMeters(lat1, lon1, lat2, lon2) {
+        const R = 6371000;
+        const toRad = Math.PI / 180;
+        const φ1 = lat1 * toRad;
+        const φ2 = lat2 * toRad;
+        const Δφ = (lat2 - lat1) * toRad;
+        const Δλ = (lon2 - lon1) * toRad;
+
+        const a = Math.sin(Δφ / 2) * Math.sin(Δφ / 2) +
+                  Math.cos(φ1) * Math.cos(φ2) *
+                  Math.sin(Δλ / 2) * Math.sin(Δλ / 2);
+        const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        return R * c;
+      }
+
+      function onPosition(position) {
+        const coords = position.coords;
+        const now = Date.now();
+        const fixTime = position.timestamp;
+        const ageMs = now - fixTime;
+
+        const accuracy = coords.accuracy;
+        const lat = coords.latitude;
+        const lon = coords.longitude;
+
+        const { label, dotClass } = classifyGps(accuracy, ageMs);
+        gpsTextEl.textContent = label;
+        gpsDotEl.className = 'dot ' + dotClass;
+
+        let extraParts = [];
+        if (accuracy != null && isFinite(accuracy)) {
+          extraParts.push('±' + Math.round(accuracy) + ' m');
+        }
+        extraParts.push(formatAge(ageMs));
+        gpsExtraEl.textContent = extraParts.join(' · ');
+
+        let speedMs = null;
+
+        if (coords.speed != null && isFinite(coords.speed)) {
+          speedMs = coords.speed;
+        } else if (lastFix) {
+          const dt = (fixTime - lastFix.time) / 1000;
+          if (dt > 0.5) {
+            const dist = distanceMeters(lastFix.lat, lastFix.lon, lat, lon);
+            speedMs = dist / dt;
+          }
+        }
+
+        lastFix = {
+          lat,
+          lon,
+          time: fixTime
+        };
+
+        const hasFix = !!coords.latitude && !!coords.longitude;
+        const mph = speedMs == null ? null : speedMs * MS_TO_MPH;
+        updateSpeedDisplay(mph, hasFix);
+
+        setMessage('If speed stays at 0, try moving a bit with the screen on and a clear sky view.');
+      }
+
+      function onError(err) {
+        let text = '';
+        switch (err.code) {
+          case err.PERMISSION_DENIED:
+            text = 'Location permission denied. Allow location for this site in Settings.';
+            gpsTextEl.textContent = 'Permission denied';
+            gpsDotEl.className = 'dot dot-poor';
+            break;
+          case err.POSITION_UNAVAILABLE:
+            text = 'Location unavailable. Try going outdoors with a clear view of the sky.';
+            gpsTextEl.textContent = 'No fix';
+            gpsDotEl.className = 'dot dot-poor';
+            break;
+          case err.TIMEOUT:
+            text = 'Location request timed out. Still trying to get a fix…';
+            gpsTextEl.textContent = 'Searching…';
+            gpsDotEl.className = 'dot dot-stale';
+            break;
+          default:
+            text = 'Location error (' + err.code + '): ' + err.message;
+            gpsTextEl.textContent = 'Error';
+            gpsDotEl.className = 'dot dot-poor';
+        }
+        gpsExtraEl.textContent = '';
+        updateSpeedDisplay(null, false);
+        setMessage(text, true);
+      }
+
+      function init() {
+        if (!('geolocation' in navigator)) {
+          gpsTextEl.textContent = 'Not supported';
+          gpsDotEl.className = 'dot dot-poor';
+          setMessage('This browser does not support GPS / geolocation.', true);
+          return;
+        }
+
+        setMessage('Allow location access when prompted. Keep this page open while moving.');
+
+        navigator.geolocation.watchPosition(onPosition, onError, {
+          enableHighAccuracy: true,
+          timeout: 10000,
+          maximumAge: 1000
+        });
+      }
+
+      document.addEventListener('DOMContentLoaded', init);
+    })();
+  </script>
+</body>
+</html>
